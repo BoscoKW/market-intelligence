@@ -1,0 +1,30 @@
+# Never commit secrets — configure these in Streamlit Cloud dashboard
+.streamlit/secrets.toml
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local-only files
+start.bat
+setup_auth.py
+.env
