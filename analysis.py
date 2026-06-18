@@ -68,6 +68,10 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     df["Volume_SMA20"] = df["Volume"].rolling(20).mean()
     df["Volume_Ratio"] = df["Volume"] / df["Volume_SMA20"]
 
+    # VWAP (running from start of loaded period)
+    typical_price = (df["High"] + df["Low"] + df["Close"]) / 3
+    df["VWAP"] = (typical_price * df["Volume"]).cumsum() / df["Volume"].cumsum()
+
     return df
 
 

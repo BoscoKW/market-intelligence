@@ -142,3 +142,74 @@ def get_crypto_fear_greed() -> dict:
         return {"value": int(data["value"]), "classification": data["value_classification"]}
     except Exception:
         return {"value": 50, "classification": "Neutral"}
+
+
+_POS_WORDS = {"bullish","surge","gain","gains","rise","beat","beats","strong","growth","record",
+              "rally","upgrade","profit","high","soar","jump","boost","positive","outperform","buy"}
+_NEG_WORDS = {"bearish","fall","drop","miss","misses","weak","loss","losses","decline","crash",
+              "downgrade","risk","warn","warning","cut","cuts","layoff","lawsuit","negative","sell","underperform"}
+
+
+def get_ticker_news(ticker: str, limit: int = 12) -> list:
+    try:
+        t = yf.Ticker(ticker)
+        raw = t.news or []
+        results = []
+        for item in raw[:limit]:
+            # yfinance >= 0.2.50 wraps in 'content'
+            content = item.get("content", {})
+            title   = content.get("title", "") or item.get("title", "")
+            summary = content.get("summary", "") or item.get("summary", "")
+            link    = (content.get("canonicalUrl", {}) or {}).get("url", "") or item.get("link", "")
+            pub     = content.get("pubDate", "") or str(item.get("providerPublishTime", ""))
+            source  = (content.get("provider", {}) or {}).get("displayName", "") or item.get("publisher", "")
+            if not title:
+                continue
+            text  = (title + " " + summary).lower()
+            score = sum(1 for w in _POS_WORDS if w in text) - sum(1 for w in _NEG_WORDS if w in text)
+            results.append({
+                "title":     title,
+                "summary":   summary[:240] if summary else "",
+                "link":      link,
+                "pub_date":  pub[:10] if pub else "",
+                "source":    source,
+                "sentiment": "positive" if score > 0 else "negative" if score < 0 else "neutral",
+                "score":     score,
+            })
+        return results
+    except Exception:
+        return []
+
+
+def get_earnings_date(ticker: str) -> str:
+    try:
+        cal = yf.Ticker(ticker).calendar
+        if isinstance(cal, dict):
+            ed = cal.get("Earnings Date")
+            if ed:
+                return str(ed[0] if isinstance(ed, list) else ed)[:10]
+        elif cal is not None and hasattr(cal, "empty") and not cal.empty:
+            return str(cal.iloc[0, 0])[:10]
+        return "N/A"
+    except Exception:
+        return "N/A"
+
+
+def get_sector_performance() -> list:
+    sectors = {
+        "XLK": "Tech", "XLF": "Finance", "XLV": "Health",
+        "XLE": "Energy", "XLY": "Cons Disc", "XLU": "Utilities",
+        "XLI": "Industrials", "XLB": "Materials", "VNQ": "Real Estate",
+        "XLC": "Comm Svcs", "XLP": "Staples",
+    }
+    quotes = get_multiple_quotes(list(sectors.keys()))
+    results = []
+    if not quotes.empty:
+        for _, row in quotes.iterrows():
+            results.append({
+                "name":   sectors.get(row["Ticker"], row["Ticker"]),
+                "ticker": row["Ticker"],
+                "change": row["Change %"],
+                "price":  row["Price"],
+            })
+    return sorted(results, key=lambda x: x["change"], reverse=True)

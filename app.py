@@ -13,6 +13,7 @@ from flask import Flask
 
 from market_data import (
     get_asset_data, get_multiple_quotes, get_crypto_fear_greed,
+    get_ticker_news, get_earnings_date, get_sector_performance,
     POPULAR_STOCKS, POPULAR_ETFS, POPULAR_CRYPTOS,
 )
 from analysis import add_indicators, generate_signal
@@ -156,10 +157,14 @@ def main_layout():
                             className="dash-tab", selected_className="dash-tab--selected"),
                     dcc.Tab(label="🧠  Council",  value="council",
                             className="dash-tab", selected_className="dash-tab--selected"),
+                    dcc.Tab(label="📰  News",     value="news",
+                            className="dash-tab", selected_className="dash-tab--selected"),
                 ],
             ),
             html.Div(id="tab-content"),
             dcc.Store(id="council-store"),
+            dcc.Interval(id="price-refresh", interval=60_000, n_intervals=0),
+            html.Div(id="live-price-bar"),
         ]),
     ])
 
@@ -297,6 +302,11 @@ def build_chart(df, pred_df):
         if cn in df.columns:
             fig.add_trace(go.Scatter(x=df.index, y=df[cn],
                                      line=dict(color=color, width=1.5), name=cn), row=1, col=1)
+
+    if "VWAP" in df.columns:
+        fig.add_trace(go.Scatter(x=df.index, y=df["VWAP"],
+                                 line=dict(color="rgba(255,255,255,0.45)", width=1.5, dash="dot"),
+                                 name="VWAP"), row=1, col=1)
 
     if pred_df is not None and not pred_df.empty:
         fig.add_trace(go.Scatter(x=pred_df.index, y=pred_df["Predicted_Price"],
@@ -540,6 +550,32 @@ def render_tab(tab, ticker, period, predict_days, beginner_mode, council_store):
                         </div>
                         """),
                     ]) if targets else html.Div(),
+
+                    # Position size calculator
+                    html.Div(className="glass", style={"padding": "15px 16px"}, children=[
+                        raw('<div class="section-heading">Position Sizing</div>'),
+                        html.Div(style={"fontSize": "0.75em", "color": "rgba(255,255,255,0.35)", "marginBottom": "10px"},
+                                 children="Risk-based calculator"),
+                        dcc.Input(id="ps-account", type="number", placeholder="Account size ($)",
+                                  value=10000, min=100,
+                                  style={"width": "100%", "marginBottom": "7px", "padding": "8px 10px",
+                                         "borderRadius": "10px", "background": "rgba(255,255,255,0.045)",
+                                         "border": "1px solid rgba(255,255,255,0.075)",
+                                         "color": "#fff", "fontFamily": "Inter, sans-serif", "fontSize": "13px"}),
+                        dcc.Input(id="ps-risk", type="number", placeholder="Risk per trade (%)",
+                                  value=1, min=0.1, max=10, step=0.1,
+                                  style={"width": "100%", "marginBottom": "7px", "padding": "8px 10px",
+                                         "borderRadius": "10px", "background": "rgba(255,255,255,0.045)",
+                                         "border": "1px solid rgba(255,255,255,0.075)",
+                                         "color": "#fff", "fontFamily": "Inter, sans-serif", "fontSize": "13px"}),
+                        dcc.Input(id="ps-stop", type="number", placeholder="Stop loss (%)",
+                                  value=abs(sl_pct) if targets else 5, min=0.1, max=50, step=0.1,
+                                  style={"width": "100%", "marginBottom": "10px", "padding": "8px 10px",
+                                         "borderRadius": "10px", "background": "rgba(255,255,255,0.045)",
+                                         "border": "1px solid rgba(255,255,255,0.075)",
+                                         "color": "#fff", "fontFamily": "Inter, sans-serif", "fontSize": "13px"}),
+                        html.Div(id="ps-result"),
+                    ]),
                 ]),
             ]),
         ])
@@ -715,7 +751,33 @@ def render_tab(tab, ticker, period, predict_days, beginner_mode, council_store):
                     f'<div class="section-heading">{icon} {title}</div>{rows_html}</div>'),
             ]))
 
+        sectors = get_sector_performance()
+        sector_cells = ""
+        for s in sectors:
+            intensity = min(abs(s["change"]) / 3, 1)
+            if s["change"] > 0:
+                bg = f"rgba(16,185,129,{0.06 + intensity * 0.22})"
+                bd = f"rgba(16,185,129,{0.15 + intensity * 0.3})"
+                tc = "#10b981"
+            elif s["change"] < 0:
+                bg = f"rgba(239,68,68,{0.06 + intensity * 0.22})"
+                bd = f"rgba(239,68,68,{0.15 + intensity * 0.3})"
+                tc = "#ef4444"
+            else:
+                bg, bd, tc = "rgba(255,255,255,0.03)", "rgba(255,255,255,0.08)", "#f59e0b"
+            arr = "▲" if s["change"] > 0 else "▼" if s["change"] < 0 else "—"
+            sector_cells += (
+                f'<div style="background:{bg};border:1px solid {bd};border-radius:12px;padding:10px 12px;text-align:center;">'
+                f'<div style="font-size:0.65em;color:rgba(255,255,255,0.4);margin-bottom:3px;">{s["name"]}</div>'
+                f'<div style="font-size:1em;font-weight:700;color:{tc};">{arr} {abs(s["change"]):.2f}%</div>'
+                f'</div>'
+            )
+
         content = html.Div([
+            raw(f'<div class="glass" style="padding:16px 18px;">'
+                f'<div class="section-heading">Sector Performance (1D)</div>'
+                f'<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(90px,1fr));gap:8px;">'
+                f'{sector_cells}</div></div>'),
             raw(f"""
             <div class="fg-gauge">
                 <div style="font-size:0.65em;text-transform:uppercase;letter-spacing:3px;color:rgba(255,255,255,0.3);margin-bottom:4px;">Crypto Fear &amp; Greed Index</div>
@@ -914,7 +976,122 @@ def render_tab(tab, ticker, period, predict_days, beginner_mode, council_store):
         ])
         return content, council_store_data
 
+    # ── News ─────────────────────────────────────────────────────────────────
+    elif tab == "news":
+        news_items = get_ticker_news(ticker, limit=15)
+        earn_date  = get_earnings_date(ticker)
+
+        if not news_items:
+            return html.Div(className="glass", style={"padding": "30px", "textAlign": "center"}, children=[
+                html.Div("📭", style={"fontSize": "3em", "marginBottom": "12px"}),
+                html.Div("No recent news found for " + ticker, style={"color": "rgba(255,255,255,0.4)"}),
+            ]), no_update
+
+        pos_count  = sum(1 for n in news_items if n["sentiment"] == "positive")
+        neg_count  = sum(1 for n in news_items if n["sentiment"] == "negative")
+        neu_count  = len(news_items) - pos_count - neg_count
+        total      = len(news_items)
+        net_sent   = pos_count - neg_count
+        sent_label = "Bullish" if net_sent > 2 else "Bearish" if net_sent < -2 else "Mixed"
+        sent_color = "#10b981" if net_sent > 2 else "#ef4444" if net_sent < -2 else "#f59e0b"
+
+        cards_html = ""
+        for n in news_items:
+            sc    = "✅" if n["sentiment"] == "positive" else "❌" if n["sentiment"] == "negative" else "➖"
+            sc_c  = "#10b981" if n["sentiment"] == "positive" else "#ef4444" if n["sentiment"] == "negative" else "#f59e0b"
+            sc_bg = "rgba(16,185,129,0.07)" if n["sentiment"] == "positive" else "rgba(239,68,68,0.07)" if n["sentiment"] == "negative" else "rgba(245,158,11,0.07)"
+            sc_bd = "rgba(16,185,129,0.2)" if n["sentiment"] == "positive" else "rgba(239,68,68,0.2)" if n["sentiment"] == "negative" else "rgba(245,158,11,0.2)"
+            link_open  = f'<a href="{n["link"]}" target="_blank" style="text-decoration:none;">' if n["link"] else "<span>"
+            link_close = "</a>" if n["link"] else "</span>"
+            cards_html += (
+                f'<div style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.065);'
+                f'border-radius:16px;padding:14px 16px;margin-bottom:10px;">'
+                f'<div style="display:flex;align-items:flex-start;gap:12px;">'
+                f'<div style="background:{sc_bg};border:1px solid {sc_bd};border-radius:10px;padding:6px 10px;'
+                f'font-size:0.7em;font-weight:700;color:{sc_c};white-space:nowrap;margin-top:2px;">{sc} {n["sentiment"].title()}</div>'
+                f'<div style="flex:1;">'
+                f'{link_open}<div style="font-weight:600;color:#fff;font-size:0.9em;line-height:1.4;margin-bottom:5px;">'
+                f'{n["title"]}</div>{link_close}'
+                f'<div style="font-size:0.78em;color:rgba(255,255,255,0.42);line-height:1.5;">{n["summary"]}</div>'
+                f'<div style="margin-top:6px;font-size:0.65em;color:rgba(255,255,255,0.22);">'
+                f'{n["source"]}{"  ·  " + n["pub_date"] if n["pub_date"] else ""}</div>'
+                f'</div></div></div>'
+            )
+
+        content = html.Div([
+            raw(f"""
+            <div class="hero-card">
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:14px;">
+                    <div>
+                        <div class="hero-ticker">{ticker} &nbsp;·&nbsp; News &amp; Sentiment</div>
+                        <div style="margin-top:10px;display:flex;gap:10px;flex-wrap:wrap;">
+                            <div class="metric-pill">
+                                <div class="mp-label">Sentiment</div>
+                                <div class="mp-value" style="color:{sent_color};">{sent_label}</div>
+                                <div class="mp-sub">{pos_count} pos / {neg_count} neg / {neu_count} neutral</div>
+                            </div>
+                            <div class="metric-pill">
+                                <div class="mp-label">Articles</div>
+                                <div class="mp-value">{total}</div>
+                                <div class="mp-sub">Last 72h</div>
+                            </div>
+                            <div class="metric-pill">
+                                <div class="mp-label">Next Earnings</div>
+                                <div class="mp-value">{earn_date}</div>
+                                <div class="mp-sub">Est. date</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div style="width:120px;height:120px;position:relative;">
+                        <div style="width:120px;height:120px;border-radius:50%;background:conic-gradient(
+                            #10b981 0% {int(pos_count/total*100) if total else 0}%,
+                            #ef4444 {int(pos_count/total*100) if total else 0}% {int((pos_count+neg_count)/total*100) if total else 0}%,
+                            rgba(255,255,255,0.06) {int((pos_count+neg_count)/total*100) if total else 0}% 100%
+                        );display:flex;align-items:center;justify-content:center;">
+                            <div style="width:80px;height:80px;background:#060a12;border-radius:50%;display:flex;align-items:center;justify-content:center;flex-direction:column;">
+                                <div style="font-size:1.3em;font-weight:800;color:{sent_color};">{int(pos_count/total*100) if total else 0}%</div>
+                                <div style="font-size:0.55em;color:rgba(255,255,255,0.3);">Positive</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            """),
+            raw(f'<div class="section-heading">Latest Headlines</div>'),
+            raw(cards_html),
+        ])
+        return content, no_update
+
     return html.Div(), no_update
+
+# ── Live price bar (auto-refresh) ──────────────────────────────────────────────
+@app.callback(
+    Output("live-price-bar", "children"),
+    Input("price-refresh", "n_intervals"),
+    State("active-ticker", "data"),
+    prevent_initial_call=True,
+)
+def refresh_price(n, ticker):
+    if not ticker:
+        return html.Div()
+    d = get_asset_data(ticker, period="2d")
+    if d.empty or len(d) < 2:
+        return html.Div()
+    cur  = float(d["Close"].iloc[-1])
+    prev = float(d["Close"].iloc[-2])
+    chg  = ((cur - prev) / prev) * 100
+    col  = "#10b981" if chg >= 0 else "#ef4444"
+    arr  = "▲" if chg >= 0 else "▼"
+    return raw(
+        f'<div style="position:fixed;bottom:14px;right:18px;z-index:1000;'
+        f'background:rgba(5,8,17,0.92);border:1px solid rgba(255,255,255,0.08);'
+        f'border-radius:12px;padding:7px 14px;font-size:0.78em;backdrop-filter:blur(20px);">'
+        f'<span style="color:rgba(255,255,255,0.4);">{ticker}</span>&nbsp;'
+        f'<span style="color:#fff;font-weight:700;">${cur:,.2f}</span>&nbsp;'
+        f'<span style="color:{col};font-weight:600;">{arr} {abs(chg):.2f}%</span>&nbsp;'
+        f'<span style="color:rgba(255,255,255,0.2);font-size:0.85em;">Live</span>'
+        f'</div>'
+    )
 
 # ── Watchlist scan ─────────────────────────────────────────────────────────────
 @app.callback(
@@ -1020,6 +1197,43 @@ def ask_council(n, question, ticker, period):
             f'</div>{ans["answer"]}</div>'
         ))
     return html.Div(divs)
+
+# ── Position size calculator ───────────────────────────────────────────────────
+@app.callback(
+    Output("ps-result", "children"),
+    Input("ps-account", "value"),
+    Input("ps-risk",    "value"),
+    Input("ps-stop",    "value"),
+    State("active-ticker", "data"),
+    prevent_initial_call=True,
+)
+def calc_position(account, risk_pct, stop_pct, ticker):
+    try:
+        account  = float(account  or 10000)
+        risk_pct = float(risk_pct or 1)
+        stop_pct = float(stop_pct or 5)
+        d = get_asset_data(ticker or "AAPL", period="2d")
+        price = float(d["Close"].iloc[-1]) if not d.empty else 100
+        risk_dollar  = account * (risk_pct / 100)
+        stop_dollar  = price   * (stop_pct / 100)
+        shares       = risk_dollar / stop_dollar if stop_dollar > 0 else 0
+        position_val = shares * price
+        return raw(
+            f'<div style="background:rgba(41,151,255,0.06);border:1px solid rgba(41,151,255,0.14);'
+            f'border-radius:12px;padding:12px 14px;font-size:0.8em;line-height:1.8;">'
+            f'<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">'
+            f'<div><div style="color:rgba(255,255,255,0.35);font-size:0.85em;">Shares</div>'
+            f'<div style="color:#fff;font-weight:700;">{shares:.1f}</div></div>'
+            f'<div><div style="color:rgba(255,255,255,0.35);font-size:0.85em;">Position Value</div>'
+            f'<div style="color:#fff;font-weight:700;">${position_val:,.0f}</div></div>'
+            f'<div><div style="color:rgba(255,255,255,0.35);font-size:0.85em;">Max Risk $</div>'
+            f'<div style="color:#ef4444;font-weight:700;">${risk_dollar:,.0f}</div></div>'
+            f'<div><div style="color:rgba(255,255,255,0.35);font-size:0.85em;">Stop at</div>'
+            f'<div style="color:#f59e0b;font-weight:700;">${price - stop_dollar:,.2f}</div></div>'
+            f'</div></div>'
+        )
+    except Exception:
+        return html.Div()
 
 # ── Entry point ────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
